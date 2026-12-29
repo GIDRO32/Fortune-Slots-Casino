@@ -10,7 +10,8 @@ public class PanelHandler : MonoBehaviour
     public GameObject transition;
     public AudioSource sounds;
     public AudioClip click;
-    private Coroutine currentCoroutine;
+    private readonly Dictionary<Canvas, Coroutine> animations = new Dictionary<Canvas, Coroutine>();
+    private bool leaving;
 
 void Start()
 {
@@ -46,55 +47,43 @@ IEnumerator FadeOutTransition()
     {
         panel.gameObject.SetActive(true);
         sounds.PlayOneShot(click);
-
-        if (panel.transform.childCount > 0)
-        {
-            RectTransform rectTransform = panel.transform.GetChild(0).GetComponent<RectTransform>();
-            if (rectTransform != null)
-            {
-                if (rectTransform.localScale.y == 1f)
-                {
-                    rectTransform.localScale = new Vector3(rectTransform.localScale.x, 0f, rectTransform.localScale.z);
-                }
-
-                currentCoroutine = StartCoroutine(AnimatePanel(panel, rectTransform, true));
-            }
-        }
-    }
-
-    IEnumerator AnimatePanel(Canvas panel, RectTransform rectTransform, bool open)
-    {
-        float targetScale = open ? 1f : 0f;
-        float timer = 0f;
-        while (timer < 1f)
-        {
-            timer += Time.deltaTime * 5f; // Adjust the speed of the animation here
-            rectTransform.localScale = new Vector3(rectTransform.localScale.x, Mathf.Lerp(open ? 0f : 1f, targetScale, timer), rectTransform.localScale.z);
-            yield return null;
-        }
-
-        if (!open)
-        {
-            panel.gameObject.SetActive(false);
-        }
+        Animate(panel, true);
     }
 
     public void ClosePanel(Canvas panel)
     {
         sounds.PlayOneShot(click);
+        Animate(panel, false);
+    }
 
-        if (panel.transform.childCount > 0)
+    void Animate(Canvas panel, bool open)
+    {
+        // Opening and closing the same panel quickly must not run both animations at once.
+        Coroutine current;
+        if (animations.TryGetValue(panel, out current) && current != null) StopCoroutine(current);
+        if (panel.transform.childCount == 0) return;
+        animations[panel] = StartCoroutine(AnimatePanel(panel, panel.transform.GetChild(0), open));
+    }
+
+    IEnumerator AnimatePanel(Canvas panel, Transform content, bool open)
+    {
+        Vector3 scale = content.localScale;
+        float from = open ? 0f : scale.y;
+        for (float timer = 0f; timer < 1f; timer += Time.deltaTime * (open ? 3.5f : 6f))
         {
-            RectTransform rectTransform = panel.transform.GetChild(0).GetComponent<RectTransform>();
-            if (rectTransform != null)
-            {
-                currentCoroutine = StartCoroutine(AnimatePanel(panel, rectTransform, false));
-            }
+            scale.y = open ? Juice.OutBack(timer) : Mathf.Lerp(from, 0f, timer * timer);
+            content.localScale = scale;
+            yield return null;
         }
+        scale.y = open ? 1f : 0f;
+        content.localScale = scale;
+        if (!open) panel.gameObject.SetActive(false);
     }
 
     public void OpenScene(string scene)
     {
+        if (leaving) return; // ignore double taps
+        leaving = true;
         transition.SetActive(true);
         StartCoroutine(TransitionToScene(scene));
     }
@@ -117,6 +106,7 @@ IEnumerator FadeOutTransition()
 
     public void FlyLevel(int level)
     {
+        GameEconomy.CurrentFlyLevel = level;
         float[] points_needed = { 30f, 40f, 50f, 60f, 70f, 80f, 90f, 100f, 110f, 120f };
         int[] meteor_speed = { 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
         float[] meteor_frequency = { 2f, 1.75f, 1.5f, 1.25f, 1f, 0.75f, 0.6f, 0.5f, 0.4f, 0.3f };
