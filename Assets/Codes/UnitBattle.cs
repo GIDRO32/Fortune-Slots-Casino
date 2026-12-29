@@ -3,8 +3,20 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
+public enum AttackKind { Normal, Shield, Double }
+
 public class UnitBattle : MonoBehaviour
 {
+    const int FxOrder = 3; // above the arena canvas
+
+    static readonly Color HitColor = new Color(1f, 0.85f, 0.45f);
+    static readonly Color ShieldColor = new Color(0.4f, 0.8f, 1f);
+    static readonly Color DoubleColor = new Color(1f, 0.5f, 0.2f);
+    static readonly Color DamageColor = new Color(1f, 0.35f, 0.3f);
+    static readonly Color PlayerHealColor = new Color(0.45f, 1f, 0.5f);
+    static readonly Color EnemyHealColor = new Color(0.95f, 0.45f, 0.75f);
+    static readonly Color DefeatedColor = new Color(0.4f, 0.4f, 0.45f, 0.45f);
+
     public int health = 1; // Health variable
     public Text healthText; // For displaying the unit's level
     public Text enemyHealthText;
@@ -13,16 +25,14 @@ public class UnitBattle : MonoBehaviour
     public GameObject enemyUnit; // The enemy unit this unit will attack, assign in Inspector
     [SerializeField]
     private List<UnitTypeSprites> unitTypeSprites = new List<UnitTypeSprites>();
-    private int currentTypeIndex; // Index for the current suit
-     public Image blank;
+    public Image blank;
 
-    private Vector2 startPosition; // To remember the unit's starting position
+    public bool IsAlive { get { return health > 0; } }
 
- void Start()
+    void Start()
     {
-        startPosition = transform.position;
         SetRandomAppearance(); // Set random appearance at start
-        UpdateHealthText(); // Update the health text
+        UpdateHealthText();
     }
 
     [System.Serializable]
@@ -32,170 +42,108 @@ public class UnitBattle : MonoBehaviour
         public List<Sprite> rankSprites; // Sprites for each rank within this type, used as decoration
     }
 
-public void Attack()
-{
-    if (health <= 0) return;
-    if (enemyUnit == null || enemyUnit.GetComponent<UnitBattle>().health <= 0)
+    // Strikes the opposite card, or the enemy health bar when that card is already defeated.
+    // Normal: both cards lose the health of the other one.
+    // Shield: the same blow, but the attacker loses nothing.
+    // Double: the blow does twice the damage.
+    public IEnumerator Attack(AttackKind kind)
     {
-        StartCoroutine(MoveTowardsTarget(enemyUnit.transform.position, () => {StartCoroutine(MoveTowardsTarget(startPosition, null));}));
-        BattleMode.Instance.AttackHealthBar(health);
-        this.ChangeHealth(0, true); // Specify it's a health bar attack
-    }
-    else
-    {
-        StartCoroutine(MoveTowardsTarget(enemyUnit.transform.position, () => {
-            ResolveBattle();
-            StartCoroutine(MoveTowardsTarget(startPosition, null));
-        }));
-    }
-}
+        if (!IsAlive) yield break;
 
-    private IEnumerator MoveTowardsTarget(Vector3 targetPosition, System.Action onReached)
+        UnitBattle enemy = enemyUnit.GetComponent<UnitBattle>();
+        bool hitsHealthBar = !enemy.IsAlive;
+        Vector3 home = transform.position;
+        Vector3 target = hitsHealthBar ? BattleMode.Instance.HealthBarPosition : enemy.transform.position;
+        target.z = home.z;
+        Vector3 direction = (target - home).normalized;
+
+        transform.SetAsLastSibling(); // fly over the other cards
+        if (kind == AttackKind.Shield) GameFX.Ring(home, ShieldColor, FxOrder, 2.4f);
+        if (kind == AttackKind.Double) GameFX.Sparkles(home, 14, DoubleColor, FxOrder, 0.8f);
+
+        // Pull back, rush, hit, return.
+        yield return Move(home, home - direction * 0.35f, 0.14f, t => Juice.OutCubic(t));
+        yield return Move(home - direction * 0.35f, target - direction * 0.6f, 0.75f / Mathf.Max(speed, 1f), t => t * t);
+        Impact(kind, hitsHealthBar ? null : enemy, target);
+        yield return Move(transform.position, home, 0.28f, t => Juice.OutCubic(t));
+        transform.position = home;
+    }
+
+    IEnumerator Move(Vector3 from, Vector3 to, float duration, System.Func<float, float> ease)
     {
-        while (Vector2.Distance(transform.position, targetPosition) > 0.1f)
+        for (float time = 0f; time < duration; time += Time.deltaTime)
         {
-            transform.position = Vector2.MoveTowards(transform.position, targetPosition, speed * Time.deltaTime);
+            transform.position = Vector3.LerpUnclamped(from, to, ease(time / duration));
             yield return null;
         }
-        onReached?.Invoke();
+        transform.position = to;
     }
 
-public void ChangeHealth(int newHealth, bool isHealthBarAttack = false)
-{
-    int healthDifference = newHealth - health;
-    health = newHealth;
-
-    if (health <= 0)
+    void Impact(AttackKind kind, UnitBattle enemy, Vector3 position)
     {
-        SetAsDefeated(); // Set unit as defeated when health is 0 or less
-    }
+        int damage = kind == AttackKind.Double ? health * 2 : health;
+        Color color = kind == AttackKind.Shield ? ShieldColor : kind == AttackKind.Double ? DoubleColor : HitColor;
+        GameFX.Hit(position, kind == AttackKind.Double ? 34 : 20, color, FxOrder);
+        GameFX.Ring(position, color, FxOrder, 1.8f);
 
-    UpdateHealthText(); // Update health text regardless
-
-    // Only adjust enemy health if this is not a health bar attack and the unit has an enemy
-    if (!isHealthBarAttack && healthDifference < 0 && enemyUnit != null)
-    {
-        UnitBattle enemyBattleScript = enemyUnit.GetComponent<UnitBattle>();
-        if (enemyBattleScript != null)
+        if (enemy == null)
         {
-            enemyBattleScript.health = enemyBattleScript.health + healthDifference;
+            BattleMode.Instance.AttackHealthBar(damage);
+            if (kind != AttackKind.Shield) SetHealth(0); // the card spends itself on the health bar
+            return;
+        }
+
+        int enemyHealth = enemy.health;
+        enemy.TakeDamage(damage);
+        if (kind != AttackKind.Shield) TakeDamage(enemyHealth);
+    }
+
+    void TakeDamage(int damage)
+    {
+        damage = Mathf.Min(damage, health);
+        Juice.FloatText(healthText, "-" + damage, DamageColor, transform.position + Vector3.up * 0.05f, 70f);
+        SetHealth(health - damage);
+        Juice.Punch(transform, 0.15f, 0.35f);
+    }
+
+    public void AddHealth(int value, bool isEnemy = false)
+    {
+        if (!IsAlive) RestoreUnitVisuals(); // the card comes back to life
+        health += value;
+        UpdateHealthText();
+        Color color = isEnemy ? EnemyHealColor : PlayerHealColor;
+        Juice.Punch(transform, 0.12f, 0.35f);
+        Juice.FloatText(healthText, "+" + value, color, transform.position + Vector3.up * 0.05f, 70f);
+        GameFX.Heal(transform.position, FxOrder, color);
+    }
+
+    void SetHealth(int value)
+    {
+        bool wasAlive = IsAlive;
+        health = Mathf.Max(0, value);
+        UpdateHealthText();
+        if (wasAlive && !IsAlive)
+        {
+            Juice.Tint(unitImage, DefeatedColor, 0.35f);
+            GameFX.Smoke(transform.position, 10, FxOrder);
         }
     }
-}
 
-    public void RestoreUnitVisuals()
+    void RestoreUnitVisuals()
     {
-        // Restore unit to full alpha
-        var color = unitImage.color;
-        color.a = 1f; // Full alpha
-        unitImage.color = color;
-
-        // Assign a random suit and rank sprite
         SetRandomAppearance();
+        Juice.Tint(unitImage, Color.white, 0.2f);
     }
+
     private void SetRandomAppearance()
     {
         // Randomly select a suit and rank for decoration purposes
-        int typeIndex = Random.Range(0, unitTypeSprites.Count);
-        int rankIndex = Random.Range(0, unitTypeSprites[typeIndex].rankSprites.Count);
-        unitImage.sprite = unitTypeSprites[typeIndex].rankSprites[rankIndex];
+        List<Sprite> ranks = unitTypeSprites[Random.Range(0, unitTypeSprites.Count)].rankSprites;
+        unitImage.sprite = ranks[Random.Range(0, ranks.Count)];
     }
 
     private void UpdateHealthText()
     {
         healthText.text = health.ToString(); // Display current health
-    }
-
-    private void ResolveBattle()
-    {
-        UnitBattle enemyBattleScript = enemyUnit.GetComponent<UnitBattle>();
-        if (enemyBattleScript != null && enemyBattleScript.health > 0)
-        {
-            if (this.health > enemyBattleScript.health)
-            {
-                this.health -= enemyBattleScript.health;
-                enemyBattleScript.SetAsDefeated();
-            }
-            else
-            {
-                enemyBattleScript.health -= this.health;
-                enemyHealthText.text = enemyBattleScript.health.ToString();
-                SetAsDefeated();
-            }
-            UpdateHealthText(); // Ensure health text is updated after battle
-        }
-    }
-    public void AddHealth(int value)
-    {
-        health += value;
-        UpdateHealthText();
-        // Ensure health updates don't inadvertently defeat the unit
-        if (health <= 0) SetAsDefeated();
-    }
-
-public void Shield()
-{
-    if (health <= 0) return;
-    if (enemyUnit == null || enemyUnit.GetComponent<UnitBattle>().health <= 0)
-    {
-        BattleMode.Instance.AttackHealthBar(health); // Attack health bar without losing health
-        StartCoroutine(MoveTowardsTarget(enemyUnit.transform.position, () => {StartCoroutine(MoveTowardsTarget(startPosition, null));}));
-    }
-    else
-    {
-        ShieldAttackResolve(); // Existing logic
-    }
-}
-
-private void ShieldAttackResolve()
-{
-    UnitBattle enemyBattleScript = enemyUnit.GetComponent<UnitBattle>();
-    if (enemyBattleScript != null && enemyBattleScript.health > 0)
-    {
-        enemyBattleScript.ChangeHealth(enemyBattleScript.health - this.health, false); // Enemy loses health but attacker does not
-        StartCoroutine(MoveTowardsTarget(enemyUnit.transform.position, () => {StartCoroutine(MoveTowardsTarget(startPosition, null));}));
-    }
-}
-
-
-public void Nectar()
-{
-    if (health <= 0) return;
-    if (enemyUnit == null || enemyUnit.GetComponent<UnitBattle>().health <= 0)
-    {
-        int damageToDeal = Mathf.Min(2 * health, enemyUnit.GetComponent<UnitBattle>().health); // Calculate the damage, ensuring it doesn't exceed the enemy's health
-        BattleMode.Instance.AttackHealthBar(damageToDeal); // Double damage to the health bar
-        this.ChangeHealth(health - damageToDeal, true); // Specify it's a health bar attack
-        StartCoroutine(MoveTowardsTarget(enemyUnit.transform.position, () => {StartCoroutine(MoveTowardsTarget(startPosition, null));}));
-    }
-    else
-    {
-        NectarAttackResolve(); // Existing logic
-    }
-}
-
-private void NectarAttackResolve()
-{
-UnitBattle enemyBattleScript = enemyUnit.GetComponent<UnitBattle>();
-        if (enemyBattleScript != null && enemyBattleScript.health > 0)
-        {
-            if (this.health > enemyBattleScript.health)
-            {
-                this.health -= enemyBattleScript.health;
-                enemyBattleScript.SetAsDefeated();
-            }
-            else
-            {
-                enemyBattleScript.health -= this.health*2;
-                enemyHealthText.text = enemyBattleScript.health.ToString();
-                SetAsDefeated();
-            }
-            UpdateHealthText(); // Ensure health text is updated after battle
-        }
-}
-    private void SetAsDefeated()
-    {
-        health = 0; // Update health to indicate defeat
-        UpdateHealthText(); // Reflect the health change in text
     }
 }

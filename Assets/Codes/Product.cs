@@ -42,5 +42,6 @@ public class Product : MonoBehaviour
         Gems = 0;
         PlayerPrefs.SetInt("Total", Coins);
         PlayerPrefs.SetInt("Gems", Gems);
+        PlayerPrefs.SetInt("energy", 0);
     }
 }

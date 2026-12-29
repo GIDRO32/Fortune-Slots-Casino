@@ -1,8 +1,8 @@
+using System.Globalization;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
-using System;
 
 public class Shopping : MonoBehaviour
 {
@@ -13,134 +13,144 @@ public class Shopping : MonoBehaviour
     public AudioClip CantBuy;
     void Awake()
     {
-        if(Instance == null)
-        Instance = this;
+        if (Instance == null)
+            Instance = this;
         else
-        Destroy(gameObject);
+            Destroy(gameObject);
     }
     #endregion
+
+    const int FxOrder = 3; // above the shop canvas
+
     [System.Serializable]
     public class ShopItem
-{
-    public Sprite Image;
-    public int price;
-    public bool isAvailable = false;
-}
+    {
+        public Sprite Image;
+        public int price;
+        public bool isAvailable = false;
+    }
     public List<ShopItem> ShopItemList;
-    [SerializeField]GameObject ItemTemplate;
-    GameObject g;
+    [SerializeField] GameObject ItemTemplate;
     [SerializeField] Transform ShopScrolling;
     [SerializeField] GameObject ShopPanel;
     [SerializeField] Text Balance;
-    Button buyBtn;
     public GameObject NotEnough_MSG;
     public Sprite Blank;
+
+    private readonly List<Transform> items = new List<Transform>();
+    private RollingNumber shownCoins;
+    private Text collectionLabel;
+    private Coroutine messageRoutine;
+
     void Start()
-    { 
-        LoadItemAvailability();
+    {
         NotEnough_MSG.SetActive(false);
-        int len = ShopItemList.Count;
-        for(int i = 0; i < len; i++)
+        shownCoins = new RollingNumber(PlayerPrefs.GetInt("Total", 0));
+        for (int i = 0; i < ShopItemList.Count; i++)
         {
-            g = Instantiate(ItemTemplate, ShopScrolling);
-            g.transform.GetChild(0).GetComponent<Image>().sprite = Blank;
-            g.transform.GetChild(1).GetComponent<Text>().text = ShopItemList[i].price.ToString();
-            buyBtn = g.transform.GetChild(2).GetComponent<Button>();
-            if(ShopItemList[i].isAvailable)
-            {
-                g.transform.GetChild(0).GetComponent<Image>().sprite = ShopItemList[i].Image;
-                DisableBuyButton();
-            }
-            buyBtn.AddEventListener(i, OnBuyBtnClicked);
+            ShopItemList[i].isAvailable = GameEconomy.IsCardOwned(i);
+            Transform item = Instantiate(ItemTemplate, ShopScrolling).transform;
+            item.GetChild(1).GetComponent<Text>().text = ShopItemList[i].price.ToString();
+            Button button = BuyButton(item);
+            button.AddEventListener(i, OnBuyBtnClicked);
+            button.gameObject.AddComponent<ButtonJuice>();
+            items.Add(item);
+            ShowItem(i);
+        }
+
+        // "Cards 12/53" under the shop panel, made from a copy of the balance label.
+        collectionLabel = Instantiate(Balance, Balance.transform.parent);
+        collectionLabel.name = "Collection";
+        collectionLabel.alignment = TextAnchor.MiddleCenter;
+        collectionLabel.fontSize = 44;
+        collectionLabel.verticalOverflow = VerticalWrapMode.Overflow;
+        collectionLabel.rectTransform.anchoredPosition = new Vector2(0f, -640f);
+        ShowCollection();
+    }
+
+    static Button BuyButton(Transform item)
+    {
+        return item.GetChild(2).GetComponent<Button>();
+    }
+
+    void ShowItem(int index)
+    {
+        bool owned = ShopItemList[index].isAvailable;
+        items[index].GetChild(0).GetComponent<Image>().sprite = owned ? ShopItemList[index].Image : Blank;
+        Button button = BuyButton(items[index]);
+        button.interactable = !owned;
+        button.transform.GetChild(0).GetComponent<Text>().text = owned ? "Owned" : "Get";
+    }
+
+    void ShowCollection()
+    {
+        collectionLabel.text = "Cards " + GameEconomy.CardsOwned + "/" + ShopItemList.Count +
+                               "\nCoin prizes x" + GameEconomy.CoinMultiplier.ToString("0.00", CultureInfo.InvariantCulture);
+    }
+
+    void OnBuyBtnClicked(int itemIndex)
+    {
+        ShopItem item = ShopItemList[itemIndex];
+        if (item.isAvailable) return;
+        if (!Product.Instance.HasEnoughCoins(item.price))
+        {
+            Sounds.PlayOneShot(CantBuy);
+            if (messageRoutine != null) StopCoroutine(messageRoutine);
+            messageRoutine = StartCoroutine(MessageHang());
+            return;
+        }
+
+        Product.Instance.UseCoins(item.price);
+        item.isAvailable = true;
+        PlayerPrefs.SetInt("ItemAvailable_" + itemIndex, 1); // Save purchase
+        PlayerPrefs.Save();
+        Sounds.PlayOneShot(Buy);
+
+        // The card turns over in a shower of sparkles.
+        Transform card = items[itemIndex].GetChild(0);
+        BuyButton(items[itemIndex]).interactable = false;
+        Juice.Flip(card, 0.4f, 0f, () => ShowItem(itemIndex));
+        GameFX.Sparkles(card.position, 22, new Color(1f, 0.85f, 0.35f), FxOrder, 0.6f);
+        GameFX.Ring(card.position, new Color(1f, 0.85f, 0.35f), FxOrder, 2f);
+        ShowCollection();
+        Juice.Punch(collectionLabel.transform, 0.1f);
+        if (GameEconomy.CardsOwned == ShopItemList.Count)
+        {
+            GameFX.Confetti(new Vector3(-1.8f, -3f, 0f), 90, FxOrder);
+            GameFX.Confetti(new Vector3(1.8f, -3f, 0f), 90, FxOrder);
         }
     }
+
     IEnumerator MessageHang()
     {
-            for(float f = 1f; f >= -0.05f; f -= 0.05f)
-            {
-                yield return new WaitForSeconds(0.1f);
-            }
-            NotEnough_MSG.SetActive(false);
+        NotEnough_MSG.SetActive(true);
+        Juice.PopIn(NotEnough_MSG.transform, 0.25f);
+        yield return new WaitForSeconds(2f);
+        NotEnough_MSG.SetActive(false);
     }
-    void LoadItemAvailability()
+
+    public void ResetPurchases()
     {
         for (int i = 0; i < ShopItemList.Count; i++)
         {
-            ShopItemList[i].isAvailable = PlayerPrefs.GetInt("ItemAvailable_" + i, 0) == 1;
+            ShopItemList[i].isAvailable = false;
+            PlayerPrefs.SetInt("ItemAvailable_" + i, 0);
+            if (i < items.Count) ShowItem(i); // the items exist only after the shop has been opened
         }
-    }
-void OnBuyBtnClicked(int itemIndex)
-{
-    if(Product.Instance.HasEnoughCoins(ShopItemList[itemIndex].price))
-    {
-        // Deduct coins and mark the item as available
-        Product.Instance.UseCoins(ShopItemList[itemIndex].price);
-        ShopItemList[itemIndex].isAvailable = true;
-        PlayerPrefs.SetInt("ItemAvailable_" + itemIndex, 1); // Save purchase
+        if (collectionLabel != null) ShowCollection();
         PlayerPrefs.Save();
-
-        // Directly update the UI for this item
-        Transform itemTransform = ShopScrolling.GetChild(itemIndex);
-        itemTransform.GetChild(0).GetComponent<Image>().sprite = ShopItemList[itemIndex].Image; // Update the image to the purchased item sprite
-        Button buyButton = itemTransform.GetChild(2).GetComponent<Button>();
-        if (buyButton != null)
-        {
-            buyButton.interactable = false;
-            buyButton.transform.GetChild(0).GetComponent<Text>().text = "Owned";
-        }
-
-        Sounds.PlayOneShot(Buy);
-    }
-    else
-    {
-        Debug.Log("Not Enough!");
-        NotEnough_MSG.SetActive(true);
-        StartCoroutine("MessageHang");
-        Sounds.PlayOneShot(CantBuy);
-    }
-}
-public void ResetPurchases()
-{
-    for (int i = 0; i < ShopItemList.Count; i++) // Iterate through all items
-    {
-        ShopItemList[i].isAvailable = false;
-        PlayerPrefs.SetInt("ItemAvailable_" + i, 0);
-
-        // Directly update the UI for this item to revert to the "Blank" sprite
-        if (ShopScrolling != null && ShopScrolling.childCount > i)
-        {
-            Transform itemTransform = ShopScrolling.GetChild(i);
-            itemTransform.GetChild(0).GetComponent<Image>().sprite = Blank; // Set to Blank sprite
-
-            Button buyButton = itemTransform.GetChild(2).GetComponent<Button>();
-            if (buyButton != null)
-            {
-                buyButton.interactable = true;
-                buyButton.transform.GetChild(0).GetComponent<Text>().text = "Get";
-            }
-        }
     }
 
-    PlayerPrefs.SetInt("Total", 2000); // Assuming you want to reset the coin balance
-    PlayerPrefs.Save();
-
-    Update(); // Optionally call Update to refresh the UI immediately, if necessary
-}
-
-    void DisableBuyButton()
-    {
-        buyBtn.interactable = false;
-        buyBtn.transform.GetChild(0).GetComponent<Text>().text = "Owned";
-    }
     void Update()
     {
-        Balance.text = Product.Instance.Coins.ToString();
-        LoadItemAvailability();
+        Balance.text = shownCoins.Update(Product.Instance.Coins, Time.deltaTime).ToString();
     }
+
     public void OpenShop()
     {
         ShopPanel.SetActive(true);
     }
+
     public void CloseShop()
     {
         ShopPanel.SetActive(false);
